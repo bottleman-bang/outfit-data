@@ -1,0 +1,5 @@
+2026-12-05T17:12:39.430736+09:00
+news kept · market built 2026-12-05 17
+market built in 4.4s
+gemini ok gemini-3.8-flash
+market ai ok kr us_fresh kr_closed
