@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """오늘 뭐 입지 — 뉴스·증시 데이터 만들기 (무료 공개 데이터만 사용)
 
-GitHub Actions가 15분마다 깨어나서, 뉴스는 8·12·16시 · 증시는 7시(미국 중심)·17시(한국 중심)에 out/ 폴더를 새로 만들어요.
+GitHub Actions가 15분마다 깨어나서, 뉴스는 7·17시 · 증시는 7시(미국 중심)·17시(한국 중심)에 out/ 폴더를 새로 만들어요.
 - 증시: 네이버 증권(국내·해외 지수, 환율, 금리, 원자재, 순위), Nasdaq(미국 종목), CoinGecko·Upbit(코인),
         alternative.me(코인 공포탐욕), ForexFactory(경제 일정), Nasdaq(실적 발표)
 - 뉴스: Bloomberg·CNBC·FT·WSJ·MarketWatch·CoinDesk·Fed·Economist RSS, Google 뉴스(Reuters 등 주제 검색),
@@ -99,9 +99,9 @@ CACHE.setdefault('tr', {})   # 번역 캐시 {hash: 한국어 제목}
 CACHE.setdefault('ai', {})   # AI 요약 캐시
 
 # ---------------- 업데이트 시간표 (한국 시간) ----------------
-# 뉴스: 8·12·16시 / 증시: 7시(밤사이 미국 증시 중심) · 17시(오늘 한국 증시 중심)
+# 뉴스: 7·17시 / 증시: 7시(밤사이 미국 증시 중심) · 17시(오늘 한국 증시 중심)
 # 워크플로는 15분마다 깨어나지만, 정해진 시각이 지났을 때만 새로 만들어요. (FORCE=all|news|market 이면 바로)
-NEWS_SLOTS = [8, 12, 16]
+NEWS_SLOTS = [7, 17]
 MARKET_SLOTS = {7: 'us', 17: 'kr'}
 FORCE = os.environ.get('FORCE', '').strip()
 
@@ -659,6 +659,7 @@ def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3):
         return None
     sysmsg = sysmsg or ('너는 한국어로 글로벌 경제·증시 뉴스를 정리하는 애널리스트야. 주어진 자료에 있는 사실만 쓰고, 숫자나 사실을 지어내지 마. '
                         '과장하지 말고 투자 권유는 하지 마. 자연스러운 한국어 뉴스 문체로 쓰고, 반드시 JSON만 출력해.')
+    deadline = time.monotonic() + 105
     tried = set()
     for model in GEM_OK + GEM_MODELS:
         if model in tried:
@@ -672,7 +673,11 @@ def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3):
           try:
               req = urllib.request.Request(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
                                            data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
-              with urllib.request.urlopen(req, timeout=120) as r:
+              remaining = deadline - time.monotonic()
+              if remaining < 5:
+                  log('gemini time budget exhausted')
+                  return None
+              with urllib.request.urlopen(req, timeout=min(65, remaining)) as r:
                   d = json.loads(r.read().decode('utf-8'))
               parts = ((d.get('candidates') or [{}])[0].get('content') or {}).get('parts') or []
               content = ''.join(p.get('text', '') for p in parts)
@@ -883,10 +888,10 @@ def market_digest(m):
 
 
 # ======================================================================
-#  오늘의 경제노트 (하루 1번, 아침 6시 기준)
+#  오늘의 경제노트 (하루 1번, 아침 7시 기준)
 # ======================================================================
 def edition_date():
-    return (NOW.astimezone(KST) - timedelta(hours=6)).date().isoformat()   # 6시가 지나면 새 노트
+    return (NOW.astimezone(KST) - timedelta(hours=7)).date().isoformat()   # 7시가 지나면 새 노트
 
 
 def build_note(top, digest):
@@ -962,7 +967,7 @@ JSON으로만 답해:
 
 
 # ======================================================================
-#  Daily Up — 💬 Talk Pick (영어 한 문장) + 🥄 AI 한 스푼 (하루 1번, 아침 6시 기준)
+#  Daily Up — 💬 Talk Pick (영어 한 문장) + 🥄 AI 한 스푼 (하루 1번, 아침 7시 기준)
 # ======================================================================
 TALK_THEMES = [('daily', '☕ 일상'), ('work', '💼 일·커리어'), ('money', '💰 돈·경제'), ('travel', '✈️ 여행'), ('food', '🍜 음식'),
                ('people', '👥 관계'), ('tech', '📱 기술·AI'), ('health', '🧘 건강·습관'), ('culture', '🎬 문화·취미'),
@@ -1334,11 +1339,18 @@ def main():
     mk, mh = due_slot(list(MARKET_SLOTS))
     do_news = FORCE in ('all', 'news') or slots.get('news') != nk
     do_market = FORCE in ('all', 'market') or slots.get('market') != mk
-    if not (do_news or do_market):
+    have_ai = bool(os.environ.get('GEMINI_API_KEY', '').strip())
+    edition = edition_date()
+    if slots.get('dailyDate') != edition:
+        slots.update(dailyDate=edition, dailyTry=0)
+    def daily_dates():
+        return [(CACHE.get(key) or [{}])[0].get('date') for key in ('talks', 'tips')]
+
+    do_daily = have_ai and slots['dailyTry'] < 3 and any(day != edition for day in daily_dates())
+    if not (do_news or do_market or do_daily):
         log(f'nothing due (news {slots.get("news")}, market {slots.get("market")})')
         open(os.path.join(OUT, '.skip'), 'w').close()   # 워크플로가 올리기를 건너뛰어요
         return
-    have_ai = bool(os.environ.get('GEMINI_API_KEY', '').strip())
     prev_news, market = load_prev('news.json'), load_prev('market.json')
 
     if do_market:
@@ -1375,10 +1387,13 @@ def main():
     if news:
         with open(os.path.join(OUT, 'news.json'), 'w', encoding='utf-8') as f:
             json.dump(news, f, ensure_ascii=False, separators=(',', ':'))
-    daily = safe(lambda: build_daily(news), None, 'daily') or {'updated': NOW.astimezone(KST).isoformat(timespec='minutes'),
-                                                                 'talks': CACHE.get('talks', []), 'tips': CACHE.get('tips', [])}
-    with open(os.path.join(OUT, 'daily.json'), 'w', encoding='utf-8') as f:
-        json.dump(daily, f, ensure_ascii=False, separators=(',', ':'))
+    if do_daily:
+        before = daily_dates()
+        slots['dailyTry'] += 1
+        daily = build_daily(news)
+        if daily_dates() != before:
+            with open(os.path.join(OUT, 'daily.json'), 'w', encoding='utf-8') as f:
+                json.dump(daily, f, ensure_ascii=False, separators=(',', ':'))
     with open(os.path.join(OUT, 'cache.json'), 'w', encoding='utf-8') as f:
         json.dump(CACHE, f, ensure_ascii=False, separators=(',', ':'))
     with open(os.path.join(OUT, 'log.txt'), 'w', encoding='utf-8') as f:
