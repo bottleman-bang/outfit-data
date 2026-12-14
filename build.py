@@ -655,7 +655,7 @@ GEM_MODELS = [m for m in [os.environ.get('AI_MODEL'), 'gemini-3.8-flash', 'gemin
 GEM_OK = []   # 이번 실행에서 성공한 모델 (다음 호출에 먼저 사용)
 
 
-def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3):
+def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3, fast=False):
     """AI 요약 (선택). 무료 Gemini API 키(GEMINI_API_KEY)가 있으면 사용, 없으면 None."""
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
@@ -664,7 +664,8 @@ def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3):
                         '과장하지 말고 투자 권유는 하지 마. 자연스러운 한국어 뉴스 문체로 쓰고, 반드시 JSON만 출력해.')
     deadline = time.monotonic() + 105
     tried = set()
-    for model in GEM_OK + GEM_MODELS:
+    order = ([m for m in GEM_MODELS if 'lite' in m] + GEM_MODELS) if fast else (GEM_OK + GEM_MODELS)
+    for model in order:
         if model in tried:
             continue
         tried.add(model)
@@ -1454,7 +1455,7 @@ def ai_news_ai(cands, prev_ids):
 - 같은 사건을 다룬 기사는 하나만. 기사에 없는 내용은 절대 쓰지 마.
 
 JSON으로만 답해: {{"top": [{{"id": 0, "cat": "", "title": "", "what": "", "why": "", "tags": {{"kr": "", "ko": "", "price": "", "stage": ""}}}}], "more": [{{"id": 0, "cat": "", "title": ""}}]}}"""
-    res = ai_chat(prompt, max_tokens=5000, sysmsg=AI_SYS, temp=0.2)
+    res = ai_chat(prompt, max_tokens=5000, sysmsg=AI_SYS, temp=0.2, fast=True)
     if not isinstance(res, dict) or not isinstance(res.get('top'), list):
         return None
     OKTAG = {'kr': {'국내 이용 가능', '해외 한정'}, 'ko': {'한국어 지원'}, 'price': {'무료', '일부 무료', '무료 체험', '유료'},
@@ -1644,7 +1645,7 @@ def build_story(news_titles):
 - 특정 회사·제품의 요금·버전은 단정하지 마
 
 JSON으로만: {{"title": "", "what": "", "life": ["", ""], "now": "", "stage": "", "watch": ["", ""], "tip": ""}}"""
-    res = ai_chat(prompt, max_tokens=3000, sysmsg=AI_SYS, temp=0.5)
+    res = ai_chat(prompt, max_tokens=3000, sysmsg=AI_SYS, temp=0.5, fast=True)
     if not isinstance(res, dict) or not res.get('title') or not res.get('what'):
         log('!! story failed')
         return sts
@@ -1679,7 +1680,7 @@ def build_pick(pool):
 tags(기사에 **명시된 경우에만**: kr "국내 이용 가능"|"해외 한정", ko "한국어 지원", price "무료"|"일부 무료"|"무료 체험"|"유료"; 모르면 빈 문자열),
 caution(주의할 점 1문장, 없으면 "")
 JSON으로만: {{"picks": [{{"id": 0, "name": "", "what": "", "how": "", "tags": {{"kr": "", "ko": "", "price": ""}}, "caution": ""}}]}}"""
-    res = ai_chat(prompt, max_tokens=2500, sysmsg=AI_SYS, temp=0.3)
+    res = ai_chat(prompt, max_tokens=2500, sysmsg=AI_SYS, temp=0.3, fast=True)
     if not isinstance(res, dict) or not isinstance(res.get('picks'), list):
         return picks
     OK = {'kr': {'국내 이용 가능', '해외 한정'}, 'ko': {'한국어 지원'}, 'price': {'무료', '일부 무료', '무료 체험', '유료'}}
