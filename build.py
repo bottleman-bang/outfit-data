@@ -1711,15 +1711,16 @@ def build_ai(prev):
     out = {'updated': NOW.astimezone(KST).isoformat(timespec='minutes'), 'edition': edition_date()}
     cands = safe(ai_collect, [], 'ai collect')
     prev_news = prev.get('news') or {}
-    prev_ids = set()
-    if prev_news.get('edition') == edition_date():
+    prev_ids = set()   # '오후 추가': 같은 회차 아침(7시) AI 정리에 없던 소식만
+    morning = (prev_news.get('at') or '')[11:13] < '17'
+    if prev_news.get('edition') == edition_date() and prev_news.get('ai') and morning and NOW.astimezone(KST).hour >= 17:
         prev_ids = {x['id'] for x in (prev_news.get('top') or []) + (prev_news.get('more') or [])}
     news = None
     if cands:
         news = (safe(lambda: ai_news_ai(cands, prev_ids), None, 'ai news') if have_ai else None)
         out['newsAi'] = bool(news)
         news = news or ai_news_plain(cands, prev_ids)
-        news.update(edition=edition_date(), at=out['updated'])
+        news.update(edition=edition_date(), at=out['updated'], ai=out['newsAi'])
     out['news'] = news or prev_news or None
     # 이번 주 소식 모음 (써볼 만한 것 고르기용)
     pool = CACHE.setdefault('aiWeekPool', [])
