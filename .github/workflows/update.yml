@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       force:
-        description: '시간표와 상관없이 지금 만들기 (all / news / market / ai, 비우면 시간표대로)'
+        description: '시간표와 상관없이 지금 만들기 (all / news / market / ai / daily, 비우면 시간표대로)'
         type: string
         default: ''
 permissions:
