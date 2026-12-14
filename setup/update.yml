@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       force:
-        description: '시간표와 상관없이 지금 만들기 (all / news / market, 비우면 시간표대로)'
+        description: '시간표와 상관없이 지금 만들기 (all / news / market / ai, 비우면 시간표대로)'
         type: string
         default: ''
 permissions:
@@ -52,7 +52,7 @@ jobs:
         run: |
           git fetch --depth=1 origin data
           mkdir out
-          git archive FETCH_HEAD cache.json news.json market.json daily.json | tar -x -C out
+          git archive FETCH_HEAD $(git ls-tree --name-only FETCH_HEAD | grep -E '^(cache|news|market|daily|ai)\.json$') | tar -x -C out
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('out/*.json')]"
       - name: 뉴스·증시 데이터 만들기
         env:

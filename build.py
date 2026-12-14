@@ -10,8 +10,10 @@ GitHub Actions가 15분마다 깨어나서, 뉴스는 7·17시 · 증시는 7시
 표준 라이브러리만 사용해요 (설치 필요 없음).
 """
 import concurrent.futures as cf
+import csv
 import hashlib
 import html
+import io
 import json
 import math
 import os
@@ -21,7 +23,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+import zipfile
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'out'
@@ -465,11 +468,11 @@ def strip_html(s):
     return re.sub(r'\s+', ' ', s).strip()
 
 
-def parse_feed(url, src, lang, cat, w):
-    xml = get(url, timeout=20)
+def parse_feed(url, src, lang, cat, w, naive_tz=None, trusted=None, headers=None, limit=40):
+    xml = get(url, timeout=20, headers=headers)
     items = re.findall(r'<item[\s>].*?</item>|<entry[\s>].*?</entry>', xml, re.S)
     out = []
-    for it in items[:40]:
+    for it in items[:limit]:
         def tag(name):
             m = re.search(rf'<{name}[^>]*>(.*?)</{name}>', it, re.S)
             if not m:
@@ -484,7 +487,7 @@ def parse_feed(url, src, lang, cat, w):
         try:
             dt = parsedate_to_datetime(pub) if pub and not re.match(r'\d{4}-', pub) else datetime.fromisoformat(pub.replace('Z', '+00:00'))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=naive_tz or timezone.utc)
         except Exception:
             dt = None
         source = src
@@ -501,7 +504,7 @@ def parse_feed(url, src, lang, cat, w):
             if dt > NOW:
                 dt = NOW
         source = (source or '').strip()
-        if 'news.google.com' in url and source not in (TRUSTED_KO if lang == 'ko' else TRUSTED_EN):
+        if 'news.google.com' in url and source not in (trusted or (TRUSTED_KO if lang == 'ko' else TRUSTED_EN)):
             continue
         need = CAT_NEED.get(cat)
         if need and not re.search(need, title, re.I):
@@ -1332,6 +1335,415 @@ JSON으로만 답해:
             'top': top, 'cats': per_cat, 'catNames': CAT_KO}
 
 
+# =====================================================================
+# 🤖 AI 메뉴 (ai.json): AI 뉴스 · 모델 순위 · 이번 주 기술 이야기 · 써볼 만한 것
+#  - 점수는 공식 공개 데이터에서 파이썬이 직접 읽어요(AI가 만들거나 고치지 않아요).
+#  - 뉴스 요약은 수집한 기사만 Gemini에 주고, 주소·날짜는 파이썬이 원본에서 붙여요.
+#  - 이 부분은 자체 이름(User-Agent)으로 접속하고, 비공식 번역은 쓰지 않아요.
+# =====================================================================
+OWN = {'User-Agent': 'morningpick-data/1.0 (+https://morningpick.pages.dev)'}
+AI_TRUST_EN = TRUSTED_EN | {'Ars Technica', 'MIT Technology Review', 'VentureBeat', 'ZDNET', 'Engadget', 'CNET', 'The Register',
+                            'IEEE Spectrum', 'Nature', 'Science', 'OpenAI', 'Google', 'Anthropic', 'Meta', 'Microsoft', 'NVIDIA', 'Apple'}
+AI_TRUST_KO = TRUSTED_KO | {'AI타임스', '인공지능신문', '디지털데일리', '아이뉴스24', 'IT조선', '테크M', '바이라인네트워크', '전자신문', 'ZDNET Korea'}
+# (주소, 매체, 언어, 등급 A=공식/B=독립 매체/C=검색, 가중치)
+AI_FEEDS = [
+    ('https://openai.com/news/rss.xml', 'OpenAI', 'en', 'A', 1.0),
+    ('https://blog.google/technology/ai/rss/', 'Google', 'en', 'A', 1.0),
+    ('https://deepmind.google/blog/rss.xml', 'Google DeepMind', 'en', 'A', 1.0),
+    ('https://blogs.nvidia.com/feed/', 'NVIDIA', 'en', 'A', 0.7),
+    (gnews('site:anthropic.com when:3d'), 'Anthropic', 'en', 'A', 1.0),
+    (gnews('(site:about.fb.com OR site:ai.meta.com) AI when:3d'), 'Meta', 'en', 'A', 0.9),
+    (gnews('site:blogs.microsoft.com AI when:3d'), 'Microsoft', 'en', 'A', 0.8),
+    ('https://arstechnica.com/ai/feed/', 'Ars Technica', 'en', 'B', 0.9),
+    ('https://techcrunch.com/category/artificial-intelligence/feed/', 'TechCrunch', 'en', 'B', 0.85),
+    ('https://www.theverge.com/rss/ai-artificial-intelligence/index.xml', 'The Verge', 'en', 'B', 0.85),
+    ('https://www.technologyreview.com/topic/artificial-intelligence/feed', 'MIT Technology Review', 'en', 'B', 0.9),
+    ('https://www.aitimes.com/rss/allArticle.xml', 'AI타임스', 'ko', 'B', 0.85),
+    ('https://www.aitimes.kr/rss/allArticle.xml', '인공지능신문', 'ko', 'B', 0.7),
+    (gnews('(OpenAI OR Anthropic OR "Google DeepMind" OR Gemini OR ChatGPT OR Claude OR "AI model") when:1d'), None, 'en', 'C', 0.85),
+    (gnews('(AI regulation OR deepfake OR "AI safety" OR "AI lawsuit" OR "AI Act") when:2d'), None, 'en', 'C', 0.8),
+    (gnews('(생성형 AI OR 챗GPT OR 제미나이 OR 클로드 OR 하이퍼클로바 OR 엑사원 OR AI 기본법) when:1d', 'ko'), None, 'ko', 'C', 0.8),
+    (gnews('(AI 에이전트 OR 온디바이스 AI OR AI 반도체 OR 휴머노이드 OR AI 서비스 출시) when:2d', 'ko'), None, 'ko', 'C', 0.75),
+]
+AI_CATS = {'model': '🚀 새 모델·기능', 'product': '🧰 서비스·플랫폼', 'issue': '⚠️ 사건·규제·안전', 'biz': '💰 기업·투자', 'research': '🔬 연구·기술'}
+AI_AD = re.compile(r'(?i)sponsored|partner content|\bdeal(s)?\b|% off|\bsale\b|coupon|promo code|best .* to buy|광고|협찬|할인|이벤트 응모|체험단')
+AI_KW = [(r'(?i)launch|releas|introduc|unveil|announc|available|rolls? out|출시|공개|발표|선보', 2.0),
+         (r'(?i)gpt|gemini|claude|llama|grok|deepseek|qwen|mistral|copilot|sora|veo|하이퍼클로바|엑사원|에이닷|카카오|네이버', 1.6),
+         (r'(?i)free|무료|korea|한국|국내|한국어', 1.2), (r'(?i)lawsuit|ban|regulat|privacy|breach|outage|deepfake|scam|소송|규제|개인정보|유출|장애|딥페이크|사기|AI 기본법', 1.6),
+         (r'(?i)agent|on-device|glasses|robot|humanoid|에이전트|온디바이스|안경|로봇|휴머노이드', 1.1)]
+
+
+def _ai_item_score(x, grade):
+    k = sum(w for pat, w in AI_KW if re.search(pat, x['t']))
+    hours = (NOW - x['p']).total_seconds() / 3600 if x['p'] else 24
+    g = {'A': 1.3, 'B': 1.0, 'C': 0.9}[grade]
+    return (1 + k) * g * x['w'] * math.exp(-max(hours, 0) / 30)
+
+
+def ai_collect():
+    def one(f):
+        url, src, lang, grade, w = f
+        L = parse_feed(url, src, lang, 'ai', w, naive_tz=KST if lang == 'ko' else None,
+                       trusted=AI_TRUST_KO if lang == 'ko' else AI_TRUST_EN, headers=OWN, limit=40)
+        for x in L:
+            x['g'] = grade
+            if src:
+                x['s'] = src
+        return L
+    raw = pmap(lambda f: safe(lambda: one(f), [], f'ai feed {f[1] or f[0][:60]}'), AI_FEEDS, 10)
+    items, seen = [], set()
+    for L in raw:
+        for x in L:
+            age = (NOW - x['p']) if x['p'] else timedelta(hours=30)
+            if age > timedelta(hours=72 if x['g'] == 'A' else 48) or AI_AD.search(x['t']):
+                continue
+            key = re.sub(r'\W', '', x['t'].lower())[:80]
+            if key in seen:
+                continue
+            seen.add(key)
+            x['id'] = hashlib.sha1(x['u'].encode()).hexdigest()[:10]
+            x['tok'] = norm_tokens(x['t'], x['lang'])
+            x['sc'] = _ai_item_score(x, x['g'])
+            items.append(x)
+    items.sort(key=lambda x: -x['sc'])
+    clusters = []
+    for x in items:
+        for c in clusters:
+            h = c[0]
+            if h['lang'] == x['lang'] and sim(h['tok'], x['tok']) >= 0.4:
+                c.append(x)
+                break
+        else:
+            clusters.append([x])
+    out = []
+    for c in clusters:
+        h = dict(c[0])
+        h['n'] = len({i['s'] for i in c})
+        h['sc'] *= 1 + 0.5 * (h['n'] - 1)
+        h['alt'] = [{'s': i['s'], 'u': i['u']} for i in c[1:4]]
+        out.append(h)
+    out.sort(key=lambda x: -x['sc'])
+    log(f'ai news: {len(items)} items, {len(out)} clusters')
+    return out[:40]
+
+
+AI_SYS = ("너는 한국의 일반 가족 독자에게 AI 소식을 전하는 꼼꼼한 IT 기자야. 주어진 기사 목록에 있는 사실만 쓰고, 가격·출시일·한국 지원 여부·수치를 "
+          "지어내지 마. 기사에 없으면 비워 둬. 과장 없이 쉬운 '~해요'체로 쓰고, 반드시 JSON만 출력해.")
+
+
+def ai_news_ai(cands, prev_ids):
+    lines = []
+    for i, x in enumerate(cands[:32]):
+        when = x['p'].astimezone(KST).strftime('%m/%d %H시') if x['p'] else '?'
+        grade = {'A': '공식', 'B': '매체', 'C': '검색'}[x['g']]
+        lines.append(f"[{i}] ({grade}·{x['s']}·{when}·{x['n']}곳 보도) {x['t']}" + (f" — {x['d'][:200]}" if x.get('d') else ''))
+    prompt = f"""아래는 지난 1~3일 AI 관련 기사 목록이야. 한국의 일반 가족 독자에게 도움이 되는 순서로 골라 정리해 줘.
+
+우선순위: 1) 한국 사용자가 지금 영향을 받는 변화 2) 주요 신모델·서비스 출시 3) 무료 기능 확대·축소 4) 개인정보·서비스 장애·사기·규제 등 중요한 사건
+5) 일반인도 체험 가능한 신기술 6) 중요한 연구·산업 변화 7) 투자·기업 소식. 광고·홍보성·같은 내용 반복은 빼.
+
+[기사]
+{chr(10).join(lines)}
+
+작성 규칙
+- top: 오늘 꼭 알 소식 최대 3개(중요한 게 1개뿐이면 1개). 각 항목:
+  id(기사 번호, 정수), cat(model|product|issue|biz|research), title(한국어 제목 40자 이내),
+  what(무슨 일인지 1~2문장), why(나에게 왜 중요한지 1문장),
+  tags: 기사에 **명시된 경우에만** 값을 넣고 모르면 빈 문자열 — kr("국내 이용 가능"|"해외 한정"), ko("한국어 지원"), price("무료"|"일부 무료"|"무료 체험"|"유료"), stage("정식 출시"|"시험 운영"|"발표 단계")
+- more: 그 밖에 읽을 만한 소식 최대 8개. id, cat, title(한국어 제목 40자 이내)
+- 같은 사건을 다룬 기사는 하나만. 기사에 없는 내용은 절대 쓰지 마.
+
+JSON으로만 답해: {{"top": [{{"id": 0, "cat": "", "title": "", "what": "", "why": "", "tags": {{"kr": "", "ko": "", "price": "", "stage": ""}}}}], "more": [{{"id": 0, "cat": "", "title": ""}}]}}"""
+    res = ai_chat(prompt, max_tokens=5000, sysmsg=AI_SYS, temp=0.2)
+    if not isinstance(res, dict) or not isinstance(res.get('top'), list):
+        return None
+    OKTAG = {'kr': {'국내 이용 가능', '해외 한정'}, 'ko': {'한국어 지원'}, 'price': {'무료', '일부 무료', '무료 체험', '유료'},
+             'stage': {'정식 출시', '시험 운영', '발표 단계'}}
+    def item(r, full):
+        try:
+            x = cands[int(r.get('id'))]
+        except Exception:
+            return None
+        cat = r.get('cat') if r.get('cat') in AI_CATS else 'research'
+        o = {'id': x['id'], 'cat': cat, 'catKo': AI_CATS[cat], 'title': _s(r.get('title'), 80) or x['t'], 'orig': x['t'],
+             's': x['s'], 'u': x['u'], 'p': x['p'].isoformat(timespec='minutes') if x['p'] else None, 'grade': x['g'], 'n': x['n'],
+             'alt': x.get('alt') or [], 'new': bool(prev_ids) and x['id'] not in prev_ids}
+        if full:
+            tg = r.get('tags') if isinstance(r.get('tags'), dict) else {}
+            o.update(what=_s(r.get('what'), 300), why=_s(r.get('why'), 200),
+                     tags=[v for k, v in ((k, str(tg.get(k) or '').strip()) for k in OKTAG) if v in OKTAG[k]])
+        return o
+    top = [o for o in (item(r, True) for r in res['top'][:3] if isinstance(r, dict)) if o and o.get('what')]
+    used = {o['id'] for o in top}
+    more = []
+    for r in (res.get('more') or [])[:8]:
+        o = item(r, False) if isinstance(r, dict) else None
+        if o and o['id'] not in used:
+            used.add(o['id'])
+            more.append(o)
+    return {'top': top, 'more': more} if top else None
+
+
+def ai_news_plain(cands, prev_ids):   # Gemini가 없거나 실패: 원래 제목·출처만
+    out = [{'id': x['id'], 'cat': 'research', 'catKo': '📰 소식', 'title': x['t'], 'orig': x['t'], 's': x['s'], 'u': x['u'],
+            'p': x['p'].isoformat(timespec='minutes') if x['p'] else None, 'grade': x['g'], 'n': x['n'], 'alt': x.get('alt') or [],
+            'new': bool(prev_ids) and x['id'] not in prev_ids} for x in cands[:10]]
+    return {'top': [], 'more': out}
+
+
+# ---------- 모델 순위: Arena(사람 투표, CC BY 4.0) ----------
+ARENA_DS = 'https://datasets-server.huggingface.co/filter?dataset=lmarena-ai/leaderboard-dataset'
+ARENA_BOARDS = [  # (키, config, category, 이름, 무엇을 재는지)
+    ('overall', 'text', 'overall', '종합', '사람들이 두 AI의 답을 나란히 보고 더 나은 쪽에 투표한 결과예요'),
+    ('korean', 'text', 'korean', '한국어', '한국어로 물어본 대화에서 더 선호된 답이에요 (한국어 답변 선호도)'),
+    ('coding', 'webdev', 'overall', '코딩·웹 만들기', '웹페이지·앱을 만들어 달라는 요청에서 더 선호된 결과예요'),
+    ('image', 'text_to_image', 'overall', '이미지 생성', '같은 설명으로 그린 그림 중 더 선호된 쪽이에요'),
+]
+_akey = lambda n: re.sub(r'[^a-z0-9]', '', (n or '').lower())
+
+
+def arena_q(config, split, where, maxrows=900):
+    rows, off = [], 0
+    while off < maxrows:
+        u = f"{ARENA_DS}&config={config}&split={split}&where={urllib.parse.quote(where)}&offset={off}&length=100"
+        d = jget(u, headers=OWN, timeout=30)
+        rows += [r['row'] for r in d.get('rows', [])]
+        off += 100
+        if off >= (d.get('num_rows_total') or 0):
+            break
+    return rows
+
+
+def arena_board(key, config, cat, name, desc):
+    since = (NOW.astimezone(KST).date() - timedelta(days=63)).isoformat()
+    hist = arena_q(config, 'full', f"\"category\"='{cat}' AND \"rank\"<=20 AND \"leaderboard_publish_date\">='{since}'")
+    latest = sorted(arena_q(config, 'latest', f"\"category\"='{cat}' AND \"rank\"<=12", 100), key=lambda r: r['rank'])
+    if not latest:
+        return None
+    at = latest[0].get('leaderboard_publish_date')
+    by_date = {}
+    for r in hist:
+        by_date.setdefault(r['leaderboard_publish_date'], {})[_akey(r['model_name'])] = int(r['rank'])
+    by_date.setdefault(at, {}).update({_akey(r['model_name']): int(r['rank']) for r in latest})
+    dates = sorted(by_date)
+    wk = date.fromisoformat(at) - timedelta(days=7)
+    prev_d = max([d for d in dates if date.fromisoformat(d) <= wk], default=None)
+    prev = by_date.get(prev_d, {})
+    rows = []
+    for i, r in enumerate(latest[:10]):
+        k = _akey(r['model_name'])
+        nxt = latest[i + 1] if i + 1 < len(latest) else None
+        rows.append({'r': int(r['rank']), 'name': r['model_name'], 'org': r.get('organization') or '', 'open': (r.get('license') or '') != 'Proprietary',
+                     'score': round(r['rating']), 'lo': round(r['rating_lower']), 'hi': round(r['rating_upper']), 'votes': int(r.get('vote_count') or 0),
+                     'was': prev.get(k), 'new': bool(prev_d) and k not in prev,
+                     'close': bool(nxt and r['rating_lower'] <= nxt['rating_upper'])})
+    # 주간 순위 변화: 매주(월~일) 마지막 공식 발행분, 최근 8주
+    weeks = {}
+    for d in dates:
+        y, w, _ = date.fromisoformat(d).isocalendar()
+        weeks[(y, w)] = max(weeks.get((y, w), d), d)
+    wd = [weeks[k] for k in sorted(weeks)][-8:]
+    series = [{'name': x['name'], 'org': x['org'], 'ranks': [by_date[d].get(_akey(x['name'])) for d in wd]} for x in rows[:6]]
+    return {'key': key, 'name': name, 'desc': desc, 'at': at, 'prevAt': prev_d, 'rows': rows, 'hist': {'dates': wd, 'series': series}}
+
+
+def build_arena():
+    boards = [b for b in (safe(lambda b=b: arena_board(*b), None, f'arena {b[0]}') for b in ARENA_BOARDS) if b]
+    if not boards:
+        return None
+    return {'src': 'LMArena', 'license': 'CC BY 4.0', 'url': 'https://lmarena.ai/leaderboard',
+            'data': 'https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset', 'boards': boards}
+
+
+# ---------- 모델 순위: Epoch AI 종합 능력 지수(ECI, CC BY 4.0) ----------
+def build_eci():
+    req = urllib.request.Request('https://epoch.ai/data/benchmark_data.zip', headers=OWN)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        z = zipfile.ZipFile(io.BytesIO(r.read()))
+    name = next(n for n in z.namelist() if n.endswith('eci_scores.csv'))
+    info = z.getinfo(name)
+    rows = list(csv.DictReader(io.TextIOWrapper(z.open(name), encoding='utf-8')))
+    rows = [r for r in rows if num(r.get('eci')) is not None]
+    rows.sort(key=lambda r: -num(r['eci']))
+    today = NOW.astimezone(KST).date().isoformat()
+    snaps = CACHE.setdefault('eciSnap', {})
+    snaps[today] = {r['Display name']: i + 1 for i, r in enumerate(rows[:30])}
+    for d in sorted(snaps)[:-70]:
+        del snaps[d]
+    old = [d for d in sorted(snaps) if d <= (NOW.astimezone(KST).date() - timedelta(days=7)).isoformat()]
+    prev = snaps[old[-1]] if old else None
+    out = []
+    for i, r in enumerate(rows[:10]):
+        nxt = rows[i + 1] if i + 1 < len(rows) else None
+        out.append({'r': i + 1, 'name': r['Display name'], 'org': r.get('Organization') or '', 'eci': round(num(r['eci']), 1),
+                    'lo': round(num(r['eci_ci_low']), 1), 'hi': round(num(r['eci_ci_high']), 1), 'rel': r.get('date') or '',
+                    'open': 'open' in (r.get('Accessibility group') or '').lower(),
+                    'was': prev.get(r['Display name']) if prev else None, 'new': bool(prev) and r['Display name'] not in prev,
+                    'close': bool(nxt and num(r['eci_ci_low']) <= num(nxt['eci_ci_high']))})
+    # 주간 변화(앱이 매일 저장한 스냅샷만 사용 — 재계산되는 점수라서 과거를 역산하지 않아요)
+    wd = {}
+    for d in sorted(snaps):
+        y, w, _ = date.fromisoformat(d).isocalendar()
+        wd[(y, w)] = d
+    dates = [wd[k] for k in sorted(wd)][-8:]
+    series = [{'name': x['name'], 'org': x['org'], 'ranks': [snaps[d].get(x['name']) for d in dates]} for x in out[:6]]
+    return {'src': 'Epoch AI', 'license': 'CC BY 4.0', 'url': 'https://epoch.ai/eci', 'name': '종합 능력 지수 (ECI)',
+            'desc': '수학·과학·코딩 등 여러 시험 결과를 하나로 묶은 지수예요. 100점 만점이 아니고, 새 시험이 추가되면 예전 점수도 다시 계산될 수 있어요',
+            'fileAt': '%04d-%02d-%02d' % info.date_time[:3], 'rows': out, 'hist': {'dates': dates, 'series': series}}
+
+
+# ---------- 이번 주 기술 이야기 · 써볼 만한 것 (주 1회) ----------
+STORY_SEEDS = [  # (분류, 주제) — Astra와 합의한 목록을 돌아가며
+    ('life', 'AI 에이전트: 여행 예약·식당 찾기를 어디까지 맡길 수 있을까'), ('safety', 'AI 목소리 복제와 가족 사칭 전화, 이렇게 대비해요'),
+    ('future', '휴머노이드 로봇: 가정용 로봇은 어디까지 왔을까'), ('life', '실시간 통역: 해외여행에서 이어폰만으로 대화할 수 있을까'),
+    ('platform', 'AI 검색(Perplexity·구글 AI 모드 등): 검색 습관이 어떻게 바뀌나'), ('future', 'AI 반도체·NPU: 새 폰·노트북 고를 때 왜 중요할까'),
+    ('life', '온디바이스 AI: 인터넷 없이 휴대폰 안에서 되는 일'), ('safety', '딥페이크 사진·영상 구별하는 습관'),
+    ('platform', 'NotebookLM 같은 문서·공부 AI: 자료를 주면 요약·질문·오디오까지'), ('future', '자율주행·로보택시: 국내에서 타려면 무엇이 남았을까'),
+    ('life', 'AI 스마트 안경: 눈앞의 글자와 사물을 설명해 줄까'), ('safety', '아이들의 AI 사용과 보호 기능'),
+    ('platform', '국내 AI 서비스(네이버·카카오·뤼튼·에이닷 등) 둘러보기'), ('future', '오픈 웨이트 모델: 내 컴퓨터에서 AI를 직접 돌린다는 의미'),
+    ('life', 'AI 브라우저: 쇼핑몰 가격 비교를 대신 해 줄까'), ('safety', 'AI에 올린 개인정보·사진은 어떻게 처리될까 (대화 기록·기억 기능)'),
+    ('platform', 'AI 영상 만들기(Sora·Veo·Runway·Kling): 가족 여행 영상 만들기'), ('future', '피지컬 AI: AI가 실제 물건을 다루는 방법'),
+    ('life', 'AI 가전·스마트홈: 집안일과 전기 사용량'), ('safety', '가짜 후기·AI 광고 알아보는 법'),
+    ('platform', '코딩 없이 앱 만들기(바이브 코딩)·업무 자동화(n8n·Make·Zapier)'), ('future', '멀티모달 AI: 카메라로 보고 듣고 대화하는 AI'),
+    ('life', 'AI와 아이 공부: 영어·수학에 똑똑하게 쓰는 법'), ('safety', 'AI에게 결제·예약을 맡길 때 주의점'),
+    ('platform', 'AI 음성·음악(ElevenLabs·Suno 등): 무엇을 할 수 있을까'), ('future', 'AI 전력·데이터센터: 전기요금과 산업에 미치는 영향'),
+    ('life', 'AI 사진 정리: 가족사진 찾기·보정·앨범 만들기'), ('future', 'MCP 같은 AI 연결 표준: 여러 앱을 한 AI로'),
+    ('future', '소형 언어 모델: 작은 모델이 더 나은 순간'), ('future', 'AI 신약·과학: 연구 속도가 빨라지면 생기는 일'),
+    ('life', 'AI 건강·운동: 스마트워치 데이터를 이해하는 법'), ('future', '세계 모델: 가상 세계에서 현실을 예측하는 AI'),
+]
+STORY_CATS = {'life': '🏠 생활 속 기술', 'platform': '🧭 새 플랫폼', 'future': '🔭 미래 기술', 'safety': '🛡️ 가족 안전'}
+
+
+def week_id():
+    y, w, _ = NOW.astimezone(KST).date().isocalendar()
+    return f'{y}-W{w:02d}'
+
+
+def build_story(news_titles):
+    sts = CACHE.setdefault('aiStories', [])
+    wk = week_id()
+    if sts and sts[0].get('week') == wk:
+        return sts
+    hist = CACHE.setdefault('aiStoryHist', [])
+    cat, seed = STORY_SEEDS[len(hist) % len(STORY_SEEDS)]
+    ctx = '\n'.join(f'- {t}' for t in news_titles[:15]) or '- (없음)'
+    prompt = f"""이번 주({wk}) '🔭 기술 이야기'를 써 줘. 독자는 한국의 일반 가족(직장인·부모)이야.
+주제: {seed} · 분류: {STORY_CATS[cat]}
+
+[이번 주 AI 기사 제목 — 최근 상황은 여기 있는 것만 사실로 써. 주제와 관련 없으면 쓰지 마]
+{ctx}
+
+규칙
+- title: 질문형 또는 호기심을 끄는 제목 35자 이내
+- what: 무슨 기술인가요? 쉬운 말 2~3문장
+- life: 우리 생활은 어떻게 달라지나요? 여행·쇼핑·육아·일 같은 실제 상황 2가지 (각 1~2문장)
+- now: 지금 어디까지 왔나요? 일반적으로 알려진 수준만 1~2문장. **출시 시점·가격·국내 출시일을 추측하지 마.** 확실하지 않으면 "아직 정해지지 않았어요"
+- stage: "출시됨" | "시험 중" | "연구 단계" | "섞여 있어요" 중 하나 (기술 전체를 두고)
+- watch: 무엇을 더 지켜봐야 하나요? 2~3개 (가격·배터리·한국어·개인정보 등, 각 한 줄)
+- tip: 오늘 해 볼 수 있는 작은 행동 1문장 (없으면 "")
+- 특정 회사·제품의 요금·버전은 단정하지 마
+
+JSON으로만: {{"title": "", "what": "", "life": ["", ""], "now": "", "stage": "", "watch": ["", ""], "tip": ""}}"""
+    res = ai_chat(prompt, max_tokens=3000, sysmsg=AI_SYS, temp=0.5)
+    if not isinstance(res, dict) or not res.get('title') or not res.get('what'):
+        log('!! story failed')
+        return sts
+    st = {'week': wk, 'date': edition_date(), 'cat': cat, 'catKo': STORY_CATS[cat], 'title': _s(res['title'], 80), 'what': _s(res.get('what'), 500),
+          'life': [_s(x, 300) for x in (res.get('life') or []) if _s(x)][:3], 'now': _s(res.get('now'), 300),
+          'stage': res.get('stage') if res.get('stage') in ('출시됨', '시험 중', '연구 단계', '섞여 있어요') else '',
+          'watch': [_s(x, 160) for x in (res.get('watch') or []) if _s(x)][:4], 'tip': _s(res.get('tip'), 200)}
+    sts.insert(0, st)
+    del sts[10:]
+    hist.append({'week': wk, 'title': st['title']})
+    del hist[:-200]
+    log('story ok:', st['title'])
+    return sts
+
+
+def build_pick(pool):
+    """이번 주 써볼 만한 것: 이번 주 기사 중 일반인이 바로 써 볼 수 있는 서비스·기능 0~2개 (없으면 억지로 안 채움)"""
+    picks = CACHE.setdefault('aiPicks', [])
+    wk = week_id()
+    if picks and picks[0].get('week') == wk:
+        return picks
+    if len(pool) < 4:
+        return picks
+    lines = [f"[{i}] ({x['s']}) {x['title']} — {x.get('what') or x.get('orig') or ''}" for i, x in enumerate(pool[:30])]
+    prompt = f"""아래는 이번 주 AI 소식이야. 이 중에서 **한국의 일반인이 개발 지식 없이 바로 써 볼 수 있는** 새 서비스·기능을 0~2개 골라 줘.
+기준: 일반인이 쓸 수 있음 · 기존 것보다 편리한 점이 분명함 · 기사에 근거가 있음. 마땅한 게 없으면 빈 목록.
+
+[소식]
+{chr(10).join(lines)}
+
+각 항목: id(번호), name(서비스·기능 이름), what(무엇을 할 수 있나 1문장), how(써 보는 법 1~2문장, 기사에 있는 범위에서),
+tags(기사에 **명시된 경우에만**: kr "국내 이용 가능"|"해외 한정", ko "한국어 지원", price "무료"|"일부 무료"|"무료 체험"|"유료"; 모르면 빈 문자열),
+caution(주의할 점 1문장, 없으면 "")
+JSON으로만: {{"picks": [{{"id": 0, "name": "", "what": "", "how": "", "tags": {{"kr": "", "ko": "", "price": ""}}, "caution": ""}}]}}"""
+    res = ai_chat(prompt, max_tokens=2500, sysmsg=AI_SYS, temp=0.3)
+    if not isinstance(res, dict) or not isinstance(res.get('picks'), list):
+        return picks
+    OK = {'kr': {'국내 이용 가능', '해외 한정'}, 'ko': {'한국어 지원'}, 'price': {'무료', '일부 무료', '무료 체험', '유료'}}
+    items = []
+    for r in res['picks'][:2]:
+        try:
+            x = pool[int(r.get('id'))]
+        except Exception:
+            continue
+        tg = r.get('tags') if isinstance(r.get('tags'), dict) else {}
+        if not r.get('name') or not r.get('what'):
+            continue
+        items.append({'name': _s(r['name'], 60), 'what': _s(r['what'], 200), 'how': _s(r.get('how'), 300), 'caution': _s(r.get('caution'), 200),
+                      'tags': [v for k, v in ((k, str(tg.get(k) or '').strip()) for k in OK) if v in OK[k]],
+                      's': x['s'], 'u': x['u'], 'p': x.get('p')})
+    picks.insert(0, {'week': wk, 'date': edition_date(), 'items': items})
+    del picks[8:]
+    log('picks ok:', [i['name'] for i in items])
+    return picks
+
+
+def build_ai(prev):
+    """ai.json 만들기. 각 부분은 따로 실패해도 나머지는 갱신돼요."""
+    prev = prev or {}
+    have_ai = bool(os.environ.get('GEMINI_API_KEY', '').strip())
+    out = {'updated': NOW.astimezone(KST).isoformat(timespec='minutes'), 'edition': edition_date()}
+    cands = safe(ai_collect, [], 'ai collect')
+    prev_news = prev.get('news') or {}
+    prev_ids = set()
+    if prev_news.get('edition') == edition_date():
+        prev_ids = {x['id'] for x in (prev_news.get('top') or []) + (prev_news.get('more') or [])}
+    news = None
+    if cands:
+        news = (safe(lambda: ai_news_ai(cands, prev_ids), None, 'ai news') if have_ai else None)
+        out['newsAi'] = bool(news)
+        news = news or ai_news_plain(cands, prev_ids)
+        news.update(edition=edition_date(), at=out['updated'])
+    out['news'] = news or prev_news or None
+    # 이번 주 소식 모음 (써볼 만한 것 고르기용)
+    pool = CACHE.setdefault('aiWeekPool', [])
+    for x in ((news or {}).get('top') or []) + ((news or {}).get('more') or []):
+        if x['id'] not in {p['id'] for p in pool}:
+            pool.append({k: x.get(k) for k in ('id', 'title', 'what', 'orig', 's', 'u', 'p', 'cat')})
+    cut = (NOW - timedelta(days=8)).isoformat()
+    pool[:] = [p for p in pool if (p.get('p') or '9') >= cut[:16]][-60:]
+    # 순위 (하루 한 번이면 충분: 오늘 만든 게 있으면 재사용)
+    today = NOW.astimezone(KST).date().isoformat()
+    pr = prev.get('rank') or {}
+    rank = {}
+    for key, fn in (('arena', build_arena), ('eci', build_eci)):
+        if pr.get(key) and pr.get(key + 'Day') == today and FORCE not in ('all', 'ai'):
+            rank[key], rank[key + 'Day'] = pr[key], today
+            continue
+        v = safe(fn, None, key)
+        rank[key], rank[key + 'Day'] = (v, today) if v else (pr.get(key), pr.get(key + 'Day'))
+    out['rank'] = rank
+    if have_ai:
+        out['stories'] = safe(lambda: build_story([p['title'] for p in pool]), CACHE.get('aiStories', []), 'story')
+        out['picks'] = safe(lambda: build_pick([p for p in pool if p.get('cat') in ('product', 'model')] or pool), CACHE.get('aiPicks', []), 'picks')
+    else:
+        out['stories'], out['picks'] = CACHE.get('aiStories', []), CACHE.get('aiPicks', [])
+    return out
+
+
 def main():
     t0 = time.time()
     slots = CACHE.setdefault('slots', {})
@@ -1347,7 +1759,10 @@ def main():
         return [(CACHE.get(key) or [{}])[0].get('date') for key in ('talks', 'tips')]
 
     do_daily = have_ai and slots['dailyTry'] < 3 and any(day != edition for day in daily_dates())
-    if not (do_news or do_market or do_daily):
+    # 🤖 AI 메뉴: 뉴스와 같은 시간표(7·17시). AI 요약이 실패하면 15분 뒤 두 번 더
+    prev_ai = load_prev('ai.json')
+    do_ai = FORCE in ('all', 'ai') or slots.get('ai') != nk or not prev_ai
+    if not (do_news or do_market or do_daily or do_ai):
         log(f'nothing due (news {slots.get("news")}, market {slots.get("market")})')
         open(os.path.join(OUT, '.skip'), 'w').close()   # 워크플로가 올리기를 건너뛰어요
         return
@@ -1394,6 +1809,16 @@ def main():
         if daily_dates() != before:
             with open(os.path.join(OUT, 'daily.json'), 'w', encoding='utf-8') as f:
                 json.dump(daily, f, ensure_ascii=False, separators=(',', ':'))
+    if do_ai:
+        ai = safe(lambda: build_ai(prev_ai), None, 'ai')
+        if ai and (ai.get('news') or (ai.get('rank') or {}).get('arena') or (ai.get('rank') or {}).get('eci')):
+            with open(os.path.join(OUT, 'ai.json'), 'w', encoding='utf-8') as f:
+                json.dump(ai, f, ensure_ascii=False, separators=(',', ':'))
+            tries = slots.get('aiTry', 0) + 1
+            if ai.get('newsAi') or not have_ai or tries >= 3:
+                slots['ai'], slots['aiTry'] = nk, 0
+            else:
+                slots['aiTry'] = tries
     with open(os.path.join(OUT, 'cache.json'), 'w', encoding='utf-8') as f:
         json.dump(CACHE, f, ensure_ascii=False, separators=(',', ':'))
     with open(os.path.join(OUT, 'log.txt'), 'w', encoding='utf-8') as f:
