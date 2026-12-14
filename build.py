@@ -1450,7 +1450,7 @@ def ai_news_ai(cands, prev_ids):
 - top: 오늘 꼭 알 소식 최대 3개(중요한 게 1개뿐이면 1개). 각 항목:
   id(기사 번호, 정수), cat(model|product|issue|biz|research), title(한국어 제목 40자 이내),
   what(무슨 일인지 1~2문장), why(나에게 왜 중요한지 1문장),
-  tags: 기사에 **명시된 경우에만** 값을 넣고 모르면 빈 문자열 — kr("국내 이용 가능"|"해외 한정"), ko("한국어 지원"), price("무료"|"일부 무료"|"무료 체험"|"유료"), stage("정식 출시"|"시험 운영"|"발표 단계")
+  tags: 기사 문장에 그 말이 **직접 쓰여 있을 때만** 값을 넣고, 짐작이면 빈 문자열(대부분 비어 있는 게 정상) — kr("국내 이용 가능"|"해외 한정"), ko("한국어 지원"), price("무료"|"일부 무료"|"무료 체험"|"유료"), stage("정식 출시"|"시험 운영"|"발표 단계")
 - more: 그 밖에 읽을 만한 소식 최대 8개. id, cat, title(한국어 제목 40자 이내)
 - 같은 사건을 다룬 기사는 하나만. 기사에 없는 내용은 절대 쓰지 마.
 
@@ -1471,8 +1471,10 @@ JSON으로만 답해: {{"top": [{{"id": 0, "cat": "", "title": "", "what": "", "
              'alt': x.get('alt') or [], 'new': bool(prev_ids) and x['id'] not in prev_ids}
         if full:
             tg = r.get('tags') if isinstance(r.get('tags'), dict) else {}
-            o.update(what=_s(r.get('what'), 300), why=_s(r.get('why'), 200),
-                     tags=[v for k, v in ((k, str(tg.get(k) or '').strip()) for k in OKTAG) if v in OKTAG[k]])
+            tags = [v for k, v in ((k, str(tg.get(k) or '').strip()) for k in OKTAG) if v in OKTAG[k]]
+            if x['lang'] == 'ko':   # 국내 기사의 '한국어 지원'은 당연해서 정보가 아니에요
+                tags = [t for t in tags if t != '한국어 지원']
+            o.update(what=_s(r.get('what'), 300), why=_s(r.get('why'), 200), tags=tags)
         return o
     top = [o for o in (item(r, True) for r in res['top'][:3] if isinstance(r, dict)) if o and o.get('what')]
     used = {o['id'] for o in top}

@@ -9,6 +9,10 @@
 - `news.json`: 주요 뉴스·분류별 뉴스, AI 핵심 요약(`brief`), 기사별 요약, 오늘의 경제노트
 - `daily.json`: Talk Pick(영어 질문), AI 한 스푼 — 하루 1번(아침 7시 이후 첫 실행)
 - `cache.json`: 번역·요약 캐시, `slots`(마지막으로 만든 시간표 칸)
+- `ai.json`: 🤖 AI 탭 (뉴스와 같은 7·17시, `slots.ai`·`aiTry`). `news`(AI 소식 top·more), `rank.arena`·`rank.eci`(하루 한 번), `stories`(주 1회 기술 이야기), `picks`(주 1회 써볼 만한 것)
+  - 출처: 공식 RSS·구글 뉴스(신뢰 매체만), Arena 공식 데이터셋 `lmarena-ai/leaderboard-dataset`(Hugging Face datasets-server `/filter`, CC BY 4.0), Epoch AI `benchmark_data.zip`의 `eci_scores.csv`(CC BY 4.0)
+  - 규칙: 이 부분은 자체 User-Agent(`OWN`)로 접속하고 비공식 번역(gtx)을 쓰지 않아요. 점수는 파이썬이 직접 읽고, Gemini에는 수집한 기사만 줘요(주소·날짜는 원본에서). ECI 순위 변화는 `CACHE.eciSnap`(매일 스냅샷)으로만 그려요
+  - Gemini는 빠른 Lite 모델부터(`ai_chat(..., fast=True)`). 로컬 시험: `FORCE=ai python3 build.py $O`
 
 ## 갱신 시간표 (한국 시간)
 | 대상 | 시각 | 내용 |
