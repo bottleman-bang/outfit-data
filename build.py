@@ -624,14 +624,14 @@ GEM_MODELS = [m for m in [os.environ.get('AI_MODEL'), 'gemini-3.8-flash', 'gemin
 GEM_OK = []   # 이번 실행에서 성공한 모델 (다음 호출에 먼저 사용)
 
 
-def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3, fast=False):
+def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3, fast=False, budget=105, per=65):
     """AI 요약 (선택). 무료 Gemini API 키(GEMINI_API_KEY)가 있으면 사용, 없으면 None."""
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key:
         return None
     sysmsg = sysmsg or ('너는 한국어로 글로벌 경제·증시 뉴스를 정리하는 애널리스트야. 주어진 자료에 있는 사실만 쓰고, 숫자나 사실을 지어내지 마. '
                         '과장하지 말고 투자 권유는 하지 마. 자연스러운 한국어 뉴스 문체로 쓰고, 반드시 JSON만 출력해.')
-    deadline = time.monotonic() + 105
+    deadline = time.monotonic() + budget
     tried = set()
     order = ([m for m in GEM_MODELS if 'lite' in m] + GEM_MODELS) if fast else (GEM_OK + GEM_MODELS)
     for model in order:
@@ -650,7 +650,7 @@ def ai_chat(prompt, max_tokens=4000, sysmsg=None, temp=0.3, fast=False):
               if remaining < 5:
                   log('gemini time budget exhausted')
                   return None
-              with urllib.request.urlopen(req, timeout=min(65, remaining)) as r:
+              with urllib.request.urlopen(req, timeout=min(per, remaining)) as r:
                   d = json.loads(r.read().decode('utf-8'))
               parts = ((d.get('candidates') or [{}])[0].get('content') or {}).get('parts') or []
               content = ''.join(p.get('text', '') for p in parts)
@@ -1335,7 +1335,7 @@ def _tip_check(art, title, facts, myth):
 4) 근거에 없고 일반적으로 널리 인정되지 않는 새로운 기술적 주장(지어냈을 가능성)
 5) 퀴즈 정답이 틀렸거나 정답이 둘 이상
 사소한 표현은 문제 아님. JSON만: {{"ok": true/false, "problems": ["어느 필드: 무엇이 왜 문제"]}}"""
-    r = ai_chat(prompt, max_tokens=1500, sysmsg='너는 꼼꼼한 AI 기술 팩트체커야. 반드시 JSON만 출력해.', temp=0.0)
+    r = ai_chat(prompt, max_tokens=1500, sysmsg='너는 꼼꼼한 AI 기술 팩트체커야. 반드시 JSON만 출력해.', temp=0.0, budget=150, per=100)
     if not isinstance(r, dict) or 'ok' not in r:
         return None   # 검사 자체 실패 → 알 수 없음
     probs = [_s(p, 200) for p in (r.get('problems') or []) if _s(p)][:6]
@@ -1388,7 +1388,8 @@ JSON으로만:
     L = lambda v, n, m: [_s(x, n) for x in (v if isinstance(v, list) else []) if _s(x)][:m]
     fix, tip = '', None
     for attempt in range(2):
-        res = ai_chat(base + fix, max_tokens=8000, sysmsg=TIP_SYS, temp=0.3)
+        # 하루 한 번이라 넉넉히 기다려요. 두 번째는 빠른 Lite 모델부터
+        res = ai_chat(base + fix, max_tokens=8000, sysmsg=TIP_SYS, temp=0.3, fast=attempt == 1, budget=200, per=150)
         if not isinstance(res, dict) or not res.get('title') or len(L(res.get('body'), 700, 6)) < 3 or len(L(res.get('principle'), 300, 5)) < 2:
             log('!! tip gen failed', attempt)
             continue
