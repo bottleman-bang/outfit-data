@@ -1396,7 +1396,8 @@ JSON으로만:
         rc = res.get('recipe') if isinstance(res.get('recipe'), dict) else {}
         wh = res.get('when') if isinstance(res.get('when'), dict) else {}
         art = {'v': 2, 'date': ed, 'level': level, 'cat': k, 'catKo': TIP_CATS[k], 'title': _s(res['title'], 80),
-               'problem': _s(res.get('problem'), 300), 'principle': L(res.get('principle'), 300, 5), 'body': L(res.get('body'), 700, 6),
+               'problem': _s(res.get('problem'), 300), 'intro': _s(res.get('problem'), 300),   # 브리핑(core.js)은 intro를 읽어요
+               'principle': L(res.get('principle'), 300, 5), 'body': L(res.get('body'), 700, 6),
                'myth': _s(myth, 120), 'mythFix': _s(res.get('myth_fix'), 300),
                'recipe': {'desc': _s(rc.get('desc'), 200), 'prompt': str(rc.get('prompt') or '').strip()[:1200], 'expect': _s(rc.get('expect'), 200)} if rc.get('prompt') else None,
                'verify': L(res.get('verify'), 200, 3), 'pitfalls': L(res.get('pitfalls'), 250, 3),
