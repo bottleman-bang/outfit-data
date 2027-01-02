@@ -1,0 +1,48 @@
+2027-01-02T17:03:19.785009+09:00
+news built 2027-01-02 17 · market built 2027-01-02 17
+!! earnings TimeoutError The read operation timed out
+!! us TimeoutError The read operation timed out
+!! earnings TimeoutError The read operation timed out
+market built in 91.0s
+!! gemini gemini-3.8-flash 503 {
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+
+!! gemini gemini-3.8-flash 503 {
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+
+!! gemini gemini-flash-latest 503 {
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+
+!! gemini gemini-flash-latest 503 {
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+
+gemini ok gemini-3.5-flash-lite
+market ai ok kr us_closed kr_closed
+!! feed CoinDesk HTTPError HTTP Error 429: Too Many Requests
+news: 283 items, 275 clusters in 4.7s
+gemini ok gemini-3.5-flash-lite
+ai article summaries: 5/8
+gemini ok gemini-3.5-flash-lite
+ai brief ok
+ai news: 97 items, 96 clusters
+gemini ok gemini-3.5-flash-lite
